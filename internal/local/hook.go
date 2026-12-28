@@ -132,7 +132,18 @@ func NormalizeHook(host, kind, source, session, prompt, cwd string) Event {
 			break
 		}
 	}
-	ev.Override = explicitStyle.MatchString(strings.ToLower(prompt))
+	// Explicit style requests override the hint; a single unambiguous style
+	// is also passed on as feedback for the learned memory.
+	styles := map[string]bool{}
+	for _, m := range explicitStyle.FindAllStringSubmatch(strings.ToLower(prompt), -1) {
+		styles[map[string]string{"kebab": "kebab-case", "snake": "snake_case", "camel": "camelCase", "pascal": "PascalCase"}[m[1]]] = true
+	}
+	ev.Override = len(styles) > 0
+	if len(styles) == 1 {
+		for st := range styles {
+			ev.Style = st
+		}
+	}
 	if kind == "UserPromptSubmit" {
 		ev.Terms = promptTerms(words)
 	}

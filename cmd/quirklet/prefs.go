@@ -160,3 +160,32 @@ func printMemoryConfig(home, host string) error {
 	fmt.Fprintln(os.Stderr, "The output contains a local secret. Agent-proposed preferences stay pending until you approve them.")
 	return nil
 }
+
+func writerStatus(home string) error {
+	body, err := post(home, "/writer/status", struct{}{})
+	if err != nil {
+		return err
+	}
+	var st local.WriterStatus
+	if err = json.Unmarshal(body, &st); err != nil {
+		return err
+	}
+	model := st.Model
+	if model == "" {
+		model = "unavailable (events are kept and replayed when a model loads)"
+	}
+	fmt.Printf("Learned memory · persona %s · mode %s · model %s\n", st.Persona, st.Mode, model)
+	fmt.Printf("Family: cache-key naming · %d feedback events\n", st.Events)
+	for i, o := range st.Options {
+		fmt.Printf("  %-11s %7.3f\n", o, st.Scores[i])
+	}
+	switch {
+	case st.Explicit != "none":
+		fmt.Printf("Explicit default %s takes precedence over the learned ranking.\n", st.Explicit)
+	case st.Preferred != "" && st.Margin >= st.Threshold:
+		fmt.Printf("Suggesting %s (margin %.3f >= %.1f).\n", st.Preferred, st.Margin, st.Threshold)
+	default:
+		fmt.Printf("Not confident yet (margin %.3f < %.1f); no learned suggestion is sent.\n", st.Margin, st.Threshold)
+	}
+	return nil
+}

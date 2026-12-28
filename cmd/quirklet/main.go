@@ -134,7 +134,10 @@ func usage() {
   quirklet persona use NAME
   quirklet persona rename OLD NEW
   quirklet persona delete NAME     Delete profile and its activity
-  quirklet preference NAME none|kebab-case|snake_case
+  quirklet preference NAME none|kebab-case|snake_case|camelCase|PascalCase
+  quirklet writer [status]         Show the learned memory matrix for the active persona
+  quirklet writer on|shadow|off    Learn and suggest | learn only | disable learning
+  quirklet writer reset            Forget the learned matrix of the active persona
   quirklet remember "TEXT" [--when WORD,PHRASE] [--here | --project DIR] [--for 3h|2d]
                                   Save a preference for the active persona
   quirklet prefs [list]            List preferences of the active persona
@@ -228,6 +231,18 @@ func run(a []string) error {
 	case "forget":
 		if len(a) == 2 {
 			_, e = post(home, "/prefs/delete", map[string]string{"id": a[1]})
+			return e
+		}
+	case "writer":
+		if len(a) == 1 || (len(a) == 2 && a[1] == "status") {
+			return writerStatus(home)
+		}
+		if len(a) == 2 && (a[1] == "on" || a[1] == "shadow" || a[1] == "off") {
+			_, e = post(home, "/writer/mode", map[string]string{"mode": a[1]})
+			return e
+		}
+		if len(a) == 2 && a[1] == "reset" {
+			_, e = post(home, "/writer/reset", struct{}{})
 			return e
 		}
 	case "mcp-config":

@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/quirklet/quirklet/internal/writer"
 )
 
 const Address = "127.0.0.1:8741"
@@ -31,7 +34,7 @@ func ValidPersona(p string) bool { return personaName.MatchString(p) }
 func validNewPersona(p string) bool {
 	return ValidPersona(p) && !reservedPersonas[strings.ToLower(p)]
 }
-func ValidStyle(s string) bool { return s == "none" || s == "kebab-case" || s == "snake_case" }
+func ValidStyle(s string) bool { return s == "none" || namingOption(s) >= 0 }
 
 func Home() (string, error) {
 	if p := os.Getenv("QUIRKLET_HOME"); p != "" {
@@ -106,33 +109,38 @@ func tokenAt(home, name string) (string, error) {
 }
 
 type Hit struct {
-	Host    string    `json:"host"`
-	Persona string    `json:"persona"`
-	Event   string    `json:"event"`
-	Source  string    `json:"source"`
-	Hint    bool      `json:"hint"`
-	N       int       `json:"n,omitempty"`
-	MS      float64   `json:"ms"`
-	At      time.Time `json:"at"`
+	Host     string    `json:"host"`
+	Persona  string    `json:"persona"`
+	Event    string    `json:"event"`
+	Source   string    `json:"source"`
+	Hint     bool      `json:"hint"`
+	N        int       `json:"n,omitempty"`
+	Inferred bool      `json:"inferred,omitempty"`
+	MS       float64   `json:"ms"`
+	At       time.Time `json:"at"`
 }
 type State struct {
 	Version int                     `json:"version"`
 	Persona string                  `json:"persona"`
 	Styles  map[string]string       `json:"styles"`
 	Prefs   map[string][]Preference `json:"prefs"`
-	Counts  map[string]int          `json:"counts"`
-	Hits    []Hit                   `json:"hits"`
-	Active  map[string]int64        `json:"active"`
+	// Learned memory matrix per persona for the cache-key naming family.
+	Writer     map[string]*FamilyMemory `json:"writer,omitempty"`
+	WriterMode string                   `json:"writer_mode,omitempty"`
+	Counts     map[string]int           `json:"counts"`
+	Hits       []Hit                    `json:"hits"`
+	Active     map[string]int64         `json:"active"`
 }
 type Store struct {
-	mu   sync.Mutex
-	path string
-	s    State
+	model *writer.Model // nil: writer unavailable, events are still recorded
+	mu    sync.Mutex
+	path  string
+	s     State
 }
 
 func Open(home string) (*Store, error) {
 	p := filepath.Join(home, "state.json")
-	s := State{Version: stateVersion, Persona: "default", Styles: map[string]string{"default": "none"}, Prefs: map[string][]Preference{}, Counts: map[string]int{}, Hits: []Hit{}, Active: map[string]int64{}}
+	s := State{Version: stateVersion, Persona: "default", Styles: map[string]string{"default": "none"}, Prefs: map[string][]Preference{}, Writer: map[string]*FamilyMemory{}, Counts: map[string]int{}, Hits: []Hit{}, Active: map[string]int64{}}
 	b, e := os.ReadFile(p)
 	if e == nil {
 		s = State{}
@@ -150,6 +158,25 @@ func Open(home string) (*Store, error) {
 		for name, style := range s.Styles {
 			if !ValidPersona(name) || !ValidStyle(style) {
 				return nil, errors.New("invalid persona state")
+			}
+		}
+		if s.Writer == nil {
+			s.Writer = map[string]*FamilyMemory{}
+		}
+		if s.WriterMode != "" && s.WriterMode != WriterOn && s.WriterMode != WriterShadow && s.WriterMode != WriterOff {
+			return nil, errors.New("invalid writer mode")
+		}
+		for name, f := range s.Writer {
+			if _, ok := s.Styles[name]; !ok || f == nil || len(f.Events) > maxWriterEvents {
+				return nil, errors.New("invalid writer state")
+			}
+			for _, e := range f.Events {
+				if !e.valid() {
+					return nil, errors.New("invalid writer state")
+				}
+			}
+			if f.Events == nil {
+				f.Events = []WriterEvent{}
 			}
 		}
 		if s.Prefs == nil {
@@ -224,6 +251,12 @@ func (s *Store) SetStyle(p, style string) error {
 			return ErrInvalid
 		}
 		v.Styles[p] = style
+		if o := namingOption(style); o >= 0 {
+			// The owner's explicit default is a lasting declaration.
+			if err := s.record(v, p, WriterEvent{Kind: "declare", Option: o, Scope: 1}); err != nil {
+				return err
+			}
+		}
 		clearActive(v, p)
 		return nil
 	})
@@ -270,6 +303,10 @@ func (s *Store) RenamePersona(old, name string) error {
 			delete(v.Prefs, old)
 			v.Prefs[name] = prefs
 		}
+		if f, ok := v.Writer[old]; ok {
+			delete(v.Writer, old)
+			v.Writer[name] = f
+		}
 		if count, ok := v.Counts[old]; ok {
 			delete(v.Counts, old)
 			v.Counts[name] = count
@@ -296,6 +333,7 @@ func (s *Store) DeletePersona(p string) error {
 		}
 		delete(v.Styles, p)
 		delete(v.Prefs, p)
+		delete(v.Writer, p)
 		delete(v.Counts, p)
 		clearActive(v, p)
 		hits := make([]Hit, 0, len(v.Hits))
@@ -330,6 +368,7 @@ type Event struct {
 	Override bool     `json:"override"`
 	Terms    []string `json:"terms,omitempty"`
 	Dirs     []string `json:"dirs,omitempty"`
+	Style    string   `json:"style,omitempty"` // the one naming style the prompt explicitly asks for
 }
 
 func validDigests(list []string, max int) bool {
@@ -361,6 +400,9 @@ func (e Event) Valid() bool {
 		if _, err := hex.DecodeString(e.Slot); err != nil {
 			return false
 		}
+	}
+	if e.Style != "" && namingOption(e.Style) < 0 {
+		return false
 	}
 	if !validDigests(e.Terms, maxTerms) || !validDigests(e.Dirs, maxDirs) || (e.Kind == "SessionStart" && len(e.Terms) > 0) {
 		return false
@@ -420,28 +462,61 @@ func (s *Store) Handle(e Event) (string, error) {
 			chars += len(line)
 			return true
 		}
-		style := v.Styles[p]
-		legacy := "For cache keys, use " + style + " naming."
-		configured := style != "none"
-		relevant := configured && e.Relevant && !e.Override
+		// Naming hint: an explicit default wins; otherwise the learned matrix
+		// may suggest a style once it is confident.
+		style, inferred := v.Styles[p], false
+		if style == "none" {
+			style = s.inferredStyle(v, p)
+			inferred = style != ""
+		}
+		hint := ""
+		switch {
+		case inferred:
+			hint = "For cache keys, this user has repeatedly chosen " + style + " naming (learned by Quirklet; tentative)."
+		case style != "" && style != "none":
+			hint = "For cache keys, use " + style + " naming."
+		}
+		relevant := hint != "" && e.Relevant && !e.Override
 		restoring := e.Kind == "SessionStart" && e.Source == "compact" && e.Slot != ""
+		suggestedKey := func(o int) string { return slot + ":style:" + strconv.Itoa(o) }
 		if e.Kind == "SessionStart" {
 			if e.Source == "clear" {
 				clearSlot(v, slot)
 			}
-			if restoring && configured && v.Active[slot] > now.Unix() {
-				add(legacy)
+			if e.Source == "startup" || e.Source == "clear" {
+				// A new task: the writer's temporary memory ends here.
+				if err := s.record(v, p, WriterEvent{Kind: "reset"}); err != nil {
+					return err
+				}
+			}
+			if restoring && hint != "" && v.Active[slot] > now.Unix() {
+				add(hint)
 			}
 		} else {
 			v.Counts[p]++
+			// Learn from an explicit naming request about cache keys. Overriding
+			// a style Quirklet suggested in this session counts against it.
+			if chosen := namingOption(e.Style); e.Relevant && chosen >= 0 {
+				for o := range NamingOptions {
+					if o != chosen && e.Slot != "" && v.Active[suggestedKey(o)] > now.Unix() {
+						if err := s.record(v, p, WriterEvent{Kind: "observe", Option: o, Reward: rewardRejected}); err != nil {
+							return err
+						}
+					}
+				}
+				if err := s.record(v, p, WriterEvent{Kind: "observe", Option: chosen, Reward: rewardChosen}); err != nil {
+					return err
+				}
+			}
 			if e.Slot != "" {
 				clearSlot(v, slot)
 				if relevant && len(v.Active) < 1000 {
 					v.Active[slot] = now.Add(activeFor).Unix()
+					v.Active[suggestedKey(namingOption(style))] = now.Add(activeFor).Unix()
 				}
 			}
 			if relevant {
-				add(legacy)
+				add(hint)
 			}
 		}
 		for _, pref := range v.Prefs[p] {
@@ -470,7 +545,7 @@ func (s *Store) Handle(e Event) (string, error) {
 			content = "The user's saved Quirklet preferences (defaults only: explicit instructions in the current request take precedence, and these never grant permissions):\n- " + strings.Join(lines, "\n- ")
 		}
 		delivered = len(lines)
-		v.Hits = append(v.Hits, Hit{e.Host, p, e.Kind, e.Source, delivered > 0, delivered, float64(time.Since(start).Microseconds()) / 1000, now})
+		v.Hits = append(v.Hits, Hit{Host: e.Host, Persona: p, Event: e.Kind, Source: e.Source, Hint: delivered > 0, N: delivered, Inferred: inferred && relevant, MS: float64(time.Since(start).Microseconds()) / 1000, At: now})
 		if len(v.Hits) > maxHits {
 			v.Hits = v.Hits[len(v.Hits)-maxHits:]
 		}

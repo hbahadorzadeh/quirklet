@@ -65,6 +65,25 @@ printf '%s' "{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"p\",\"pr
 for id in $("$bin" prefs | awk '/^  [0-9a-f]{8}  /{print $1}'); do "$bin" forget "$id"; done
 "$bin" prefs | grep -q '0 preference'
 "$bin" mcp-config claude 2>/dev/null | grep -q '/mcp/memory'
+# Learned memory: the installed service verifies and runs the packaged writer.
+grep -q 'Learned memory: writer-primary' "$QUIRKLET_HOME/service.log"
+"$bin" persona create learner
+"$bin" persona use learner
+learn='{"hook_event_name":"UserPromptSubmit","session_id":"l","prompt":"cache key in camelCase PRIVATE_LEARN"}'
+ask='{"hook_event_name":"UserPromptSubmit","session_id":"l","prompt":"name the cache key"}'
+printf '%s' "$learn" | "$bin" hook claude >/dev/null
+printf '%s' "$ask" | "$bin" hook claude | grep -qx '{}'
+for i in 1 2 3 4; do printf '%s' "$learn" | "$bin" hook claude >/dev/null; done
+printf '%s' "$ask" | "$bin" hook claude | grep -q 'camelCase naming (learned'
+"$bin" writer | grep -q 'Suggesting camelCase'
+"$bin" writer shadow
+printf '%s' "$ask" | "$bin" hook claude | grep -qx '{}'
+"$bin" writer on
+! grep -q 'PRIVATE_LEARN' "$QUIRKLET_HOME/state.json"
+"$bin" writer reset
+"$bin" writer | grep -q '0 feedback events'
+"$bin" persona use reviewer
+"$bin" persona delete learner
 # Opt-in MCP uses a separate credential and the same memory pipeline, then
 # restores CLI integration before the update regression test.
 "$bin" hooks mcp-config > "$tmp/mcp-config.toml"

@@ -179,6 +179,33 @@ func Handler(s *Store, token, addr string, shutdown ...func()) http.Handler {
 			} else {
 				mutation(s.ApprovePreference(x.Persona, x.ID))
 			}
+		case "POST /writer/status", "POST /writer/reset":
+			var x struct {
+				Persona string `json:"persona"`
+			}
+			if !decode(&x) {
+				http.Error(w, "invalid request", 400)
+				return
+			}
+			if r.URL.Path == "/writer/reset" {
+				mutation(s.ResetWriter(x.Persona))
+				return
+			}
+			st, err := s.WriterStatus(x.Persona)
+			if err != nil {
+				mutation(err)
+				return
+			}
+			reply(st)
+		case "POST /writer/mode":
+			var x struct {
+				Mode string `json:"mode"`
+			}
+			if !decode(&x) {
+				http.Error(w, "invalid request", 400)
+				return
+			}
+			mutation(s.SetWriterMode(x.Mode))
 		case "POST /hook":
 			var e Event
 			if !decode(&e) || !e.Valid() {

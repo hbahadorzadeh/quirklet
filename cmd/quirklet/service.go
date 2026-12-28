@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/quirklet/quirklet/internal/local"
+	"github.com/quirklet/quirklet/internal/writer"
 )
 
 func running(home string) bool {
@@ -55,6 +56,15 @@ func serveForeground(home string) error {
 	if err != nil {
 		return err
 	}
+	// The learned memory fails open: without a verified model, events are
+	// still recorded and replayed once a model is available.
+	if model, err := loadWriter(home); err != nil {
+		fmt.Println("Learned memory disabled:", err)
+	} else if err = store.SetModel(model); err != nil {
+		fmt.Println("Learned memory disabled:", err)
+	} else {
+		fmt.Println("Learned memory: " + model.Name)
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	server := local.Server(store, token, addr, cancel)
@@ -76,6 +86,23 @@ func serveForeground(home string) error {
 		return nil
 	}
 	return err
+}
+
+// loadWriter finds the packaged checkpoints in QUIRKLET_MODELS or
+// $QUIRKLET_HOME/models (where the installer puts them).
+func loadWriter(home string) (*writer.Model, error) {
+	dir := os.Getenv("QUIRKLET_MODELS")
+	if dir == "" {
+		dir = filepath.Join(home, "models")
+	}
+	name := os.Getenv("QUIRKLET_WRITER")
+	if name == "" {
+		name = "writer-primary"
+	}
+	if name != "writer-primary" && name != "writer-alternate" {
+		return nil, errors.New("QUIRKLET_WRITER must be writer-primary or writer-alternate")
+	}
+	return writer.LoadDir(dir, name)
 }
 func startService(home string) error {
 	if running(home) {

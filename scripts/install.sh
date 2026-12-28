@@ -80,4 +80,4 @@ echo "Dashboard: run quirklet dashboard and open the printed URL (it carries a l
 setup_quirklet_path "$prefix"
 . "$here/setup-completion.sh"
 setup_quirklet_completion "$bin" "$data"
-echo "If necessary, add $prefix to PATH. Models are experimental assets, not used by this runtime."
+echo "If necessary, add $prefix to PATH. Writer models are experimental; see quirklet writer."
