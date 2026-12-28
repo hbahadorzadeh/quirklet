@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "status": "experimental; not used by runtime",
+  "files": [
+    {
+      "file": "writer-primary.json",
+      "sha256": "ef3b138268b89688c969b56d6e38c5ca79fa982541c56167d3c7ab88b471c481",
+      "bytes": 77293,
+      "source_checkpoint": "s401-14000-neither-1000.pt"
+    },
+    {
+      "file": "writer-alternate.json",
+      "sha256": "4a4ac25a64d2a99323ff76b569e56c04465e3a0058cb8828de3b39598651dc3c",
+      "bytes": 77322,
+      "source_checkpoint": "s401-14000-no_local-500.pt"
+    }
+  ]
+}

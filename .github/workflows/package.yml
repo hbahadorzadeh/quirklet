@@ -1,0 +1,79 @@
+name: Test and package
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: python3 scripts/check-models.py
+      - run: for script in install.sh scripts/*.sh; do sh -n "$script"; done
+      - run: scripts/test-bootstrap.sh
+      - run: scripts/test-path.sh
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [linux, darwin]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build archive
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHORT_SHA: ${{ github.sha }}
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          version="dev-${SHORT_SHA:0:8}"
+          if [ "$REF_TYPE" = tag ]; then version="$REF_NAME"; fi
+          scripts/package.sh "$version" "$TARGET_OS" "$TARGET_ARCH"
+      - name: Smoke test native release
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        run: scripts/smoke-test.sh dist/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quirklet-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: quirklet-*
+          path: dist
+          merge-multiple: true
+      - name: Package model-only archive and checksums
+        run: |
+          python3 scripts/check-models.py
+          tar -czf "dist/quirklet-models-${GITHUB_REF_NAME}.tar.gz" -C release models
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --verify-tag --generate-notes --prerelease
