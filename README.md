@@ -74,8 +74,34 @@ text, session IDs, tokens, or raw errors. No record means the new adapter has
 not recorded an invocation, or could not write the diagnostics; it does not
 prove that the host never tried to launch it.
 
-Open [the local dashboard](http://127.0.0.1:8741/). Use only the integration you
+Run `quirklet dashboard` and open the printed URL (it carries a local access
+token; the bare address shows a locked page). Use only the integration you
 want. Restart your agent and approve hooks if prompted.
+
+## Scoped preferences (v0.10, in development)
+
+Save what you want every agent to know, with the scope you choose:
+
+```sh
+quirklet remember "Prefer table-driven tests in Go" --when test,unit test
+quirklet remember "This repo uses pnpm, not npm" --when install --here
+quirklet remember "Skip the changelog today" --for 8h
+quirklet remember "Answer tersely, no preamble"     # no triggers: every session
+quirklet prefs
+quirklet forget ID
+```
+
+Preferences without triggers are added at session start; preferences with
+triggers only to prompts that mention one of them. `--here`/`--project` limit a
+preference to a directory tree, `--for` makes it a temporary exception. The hook
+adapter sends only truncated hashes of prompt words and directories to the
+service; prompt text and paths are never sent or stored.
+
+Agents can propose preferences through the optional memory tools
+(`quirklet mcp-config claude` or `quirklet mcp-config codex`). Proposals stay
+pending until you run `quirklet prefs approve ID` or approve them in the
+dashboard, so text in a file or web page cannot silently persist instructions
+into later sessions.
 
 Remove integrations with `quirklet uninstall codex` or
 `quirklet uninstall claude`.

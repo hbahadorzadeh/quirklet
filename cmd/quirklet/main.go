@@ -83,6 +83,7 @@ func runHook(home, host string, input io.Reader, send func(string, string, any) 
 		Source  string `json:"source"`
 		Session string `json:"session_id"`
 		Prompt  string `json:"prompt"`
+		Cwd     string `json:"cwd"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(input, 4<<20))
 	if decoder.Decode(&in) != nil || decoder.Decode(new(any)) != io.EOF {
@@ -93,7 +94,7 @@ func runHook(home, host string, input io.Reader, send func(string, string, any) 
 		return "{}"
 	}
 	event = in.Kind
-	ev := local.NormalizeHook(host, in.Kind, in.Source, in.Session, in.Prompt)
+	ev := local.NormalizeHook(host, in.Kind, in.Source, in.Session, in.Prompt, in.Cwd)
 	if !ev.Valid() {
 		return "{}"
 	}
@@ -121,7 +122,7 @@ func usage() {
   quirklet serve --foreground     Run attached (development)
   quirklet stop | restart         Stop or restart the background service
   quirklet status                 Show service status
-  quirklet dashboard              Print dashboard URL
+  quirklet dashboard              Print dashboard URL (contains a local access token)
   quirklet install codex|claude   Install user-level hooks
   quirklet install codex --mcp    Switch Codex to experimental HTTP MCP hooks
   quirklet hooks mcp-config      Print local MCP config with scoped credential
@@ -134,6 +135,12 @@ func usage() {
   quirklet persona rename OLD NEW
   quirklet persona delete NAME     Delete profile and its activity
   quirklet preference NAME none|kebab-case|snake_case
+  quirklet remember "TEXT" [--when WORD,PHRASE] [--here | --project DIR] [--for 3h|2d]
+                                  Save a preference for the active persona
+  quirklet prefs [list]            List preferences of the active persona
+  quirklet prefs approve ID        Activate a preference proposed by an agent
+  quirklet forget ID               Delete a preference
+  quirklet mcp-config claude|codex Print setup for the agent memory tools
   quirklet version
 
 State: ~/.quirklet (override with QUIRKLET_HOME)
@@ -201,8 +208,32 @@ func run(a []string) error {
 		if len(a) != 1 {
 			break
 		}
-		fmt.Println("http://" + addr + "/")
+		token, err := local.Token(home)
+		if err != nil {
+			return err
+		}
+		// The fragment is never sent to the server or written to its logs.
+		fmt.Println("http://" + addr + "/#token=" + token)
 		return nil
+	case "remember":
+		return remember(home, a[1:])
+	case "prefs":
+		if len(a) == 1 || (len(a) == 2 && a[1] == "list") {
+			return listPrefs(home)
+		}
+		if len(a) == 3 && a[1] == "approve" {
+			_, e = post(home, "/prefs/approve", map[string]string{"id": a[2]})
+			return e
+		}
+	case "forget":
+		if len(a) == 2 {
+			_, e = post(home, "/prefs/delete", map[string]string{"id": a[1]})
+			return e
+		}
+	case "mcp-config":
+		if len(a) == 2 {
+			return printMemoryConfig(home, a[1])
+		}
 	case "status":
 		if len(a) != 1 {
 			break

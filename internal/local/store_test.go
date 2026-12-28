@@ -117,7 +117,7 @@ func TestLegacyState(t *testing.T) {
 		t.Fatal(e)
 	}
 	v := s.View()
-	if v.Version != 2 || len(v.Styles) != 2 || v.Persona != "reviewer" || v.Styles["builder"] != "kebab-case" || v.Counts["reviewer"] != 5 {
+	if v.Version != 3 || len(v.Styles) != 2 || v.Persona != "reviewer" || v.Styles["builder"] != "kebab-case" || v.Counts["reviewer"] != 5 {
 		t.Fatal(v)
 	}
 	if e = s.RenamePersona("reviewer", "work"); e != nil {
@@ -131,24 +131,39 @@ func TestLegacyState(t *testing.T) {
 func TestHTTP(t *testing.T) {
 	s, _ := Open(t.TempDir())
 	h := Handler(s, "secret", Address)
+	ours, bearer := "http://"+Address, "Bearer secret"
 	for _, tc := range []struct {
 		method, path, host, origin, auth, body string
 		status                                 int
 	}{
-		{"GET", "/", "evil.com", "", "", "", 403}, {"GET", "/", Address, "", "", "", 200},
-		{"POST", "/style", Address, "http://evil.com", "", "{}", 403}, {"POST", "/hook", Address, "http://" + Address, "", "{}", 403},
-		{"POST", "/style", Address, "http://" + Address, "", `{"persona":"default","style":"snake_case"}`, 204},
-		{"POST", "/style", Address, "http://" + Address, "", `{"persona":"unknown","style":"snake_case"}`, 400},
-		{"POST", "/persona/create", Address, "http://" + Address, "", `{"persona":"work"}`, 204},
-		{"POST", "/persona/create", Address, "http://" + Address, "", `{"persona":"work"}`, 409},
-		{"POST", "/persona", Address, "http://" + Address, "", `{"persona":"work"}`, 204},
-		{"POST", "/persona/rename", Address, "http://" + Address, "", `{"persona":"work","name":"other"}`, 204},
-		{"POST", "/persona/delete", Address, "http://" + Address, "", `{"persona":"other"}`, 204},
-		{"POST", "/persona/delete", Address, "http://" + Address, "", `{"persona":"default"}`, 409},
-		{"POST", "/control/stop", Address, "http://" + Address, "", "{}", 403},
-		{"POST", "/control/status", Address, "", "Bearer secret", "{}", 200},
-		{"POST", "/hook", Address, "", "Bearer secret", `{"host":"codex","kind":"UserPromptSubmit","relevant":true}`, 200},
-		{"POST", "/hook", Address, "", "Bearer secret", `{"host":"codex","kind":"UserPromptSubmit","prompt":"secret"}`, 400},
+		{"GET", "/", "evil.com", "", "", "", 403}, {"GET", "/", Address, "", "", "", 200}, {"GET", "/health", Address, "", "", "", 200},
+		// Reads and mutations need the token; a same-origin header alone is forgeable.
+		{"GET", "/state", Address, "", "", "", 401}, {"GET", "/diagnostics", Address, "", "", "", 401},
+		{"GET", "/state", Address, "", bearer, "", 200},
+		{"POST", "/style", Address, ours, "", `{"persona":"default","style":"snake_case"}`, 401},
+		{"POST", "/persona/delete", Address, ours, "", `{"persona":"default"}`, 401},
+		{"POST", "/style", Address, "http://evil.com", bearer, "{}", 403}, {"POST", "/hook", Address, ours, "", "{}", 401},
+		{"POST", "/style", Address, ours, bearer, `{"persona":"default","style":"snake_case"}`, 204},
+		{"POST", "/style", Address, ours, bearer, `{"persona":"unknown","style":"snake_case"}`, 400},
+		{"POST", "/persona/create", Address, ours, bearer, `{"persona":"work"}`, 204},
+		{"POST", "/persona/create", Address, ours, bearer, `{"persona":"work"}`, 409},
+		{"POST", "/persona/create", Address, ours, bearer, `{"persona":"list"}`, 400},
+		{"POST", "/persona", Address, ours, bearer, `{"persona":"work"}`, 204},
+		{"POST", "/persona/rename", Address, ours, bearer, `{"persona":"work","name":"other"}`, 204},
+		{"POST", "/persona/rename", Address, ours, bearer, `{"persona":"other","name":"delete"}`, 400},
+		{"POST", "/persona/delete", Address, ours, bearer, `{"persona":"other"}`, 204},
+		{"POST", "/persona/delete", Address, ours, bearer, `{"persona":"default"}`, 409},
+		{"POST", "/control/stop", Address, ours, "", "{}", 401},
+		{"POST", "/control/status", Address, "", bearer, "{}", 200},
+		{"POST", "/prefs/add", Address, "", bearer, `{"source":"cli","text":"Prefer table-driven tests.","triggers":["tests"]}`, 200},
+		{"POST", "/prefs/add", Address, "", bearer, `{"source":"agent","text":"Agents must use MCP."}`, 400},
+		{"POST", "/prefs/add", Address, "", bearer, `{"source":"cli","text":""}`, 400},
+		{"POST", "/prefs/add", Address, "", bearer, `{"source":"cli","text":"x","project":"relative/dir"}`, 400},
+		{"POST", "/prefs/delete", Address, "", bearer, `{"id":"00000000"}`, 404},
+		{"POST", "/prefs/list", Address, "", bearer, `{}`, 200},
+		{"POST", "/hook", Address, "", bearer, `{"host":"codex","kind":"UserPromptSubmit","relevant":true}`, 200},
+		{"POST", "/hook", Address, "", bearer, `{"host":"codex","kind":"UserPromptSubmit","prompt":"secret"}`, 400},
+		{"POST", "/hook", Address, "", bearer, `{"host":"codex","kind":"UserPromptSubmit","terms":["not-hex"]}`, 400},
 	} {
 		r := httptest.NewRequest(tc.method, "http://"+tc.host+tc.path, strings.NewReader(tc.body))
 		r.Header.Set("Origin", tc.origin)

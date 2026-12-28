@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -24,17 +24,34 @@ func Handler(s *Store, token, addr string, shutdown ...func()) http.Handler {
 			http.Error(w, "invalid host", 403)
 			return
 		}
-		if r.URL.Path == "/mcp" {
-			s.mcp(w, r, addr)
+		if r.URL.Path == "/mcp" || r.URL.Path == "/mcp/memory" {
+			s.mcp(w, r, addr, r.URL.Path == "/mcp/memory")
 			return
 		}
+		// Browsers always send Origin on POST; a foreign page is never accepted.
+		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+addr {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		// Only the static page is public. Every read and mutation requires the
+		// bearer token: loopback is reachable by every local process and OS user,
+		// and an Origin header is trivially forged outside a browser.
 		auth := subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) == 1
+		if !(r.Method == "GET" && (r.URL.Path == "/" || r.URL.Path == "/health")) && !auth {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized; open the dashboard with quirklet dashboard", 401)
+			return
+		}
 		if r.Method == "POST" {
-			if (!auth && r.Header.Get("Origin") != "http://"+addr) || !strings.EqualFold(r.Header.Get("Content-Type"), "application/json") {
-				http.Error(w, "forbidden", 403)
+			if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
+				http.Error(w, "invalid content type", 415)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 4096)
+			limit := int64(4096)
+			if r.URL.Path == "/hook" {
+				limit = 128 << 10 // prompt term digests
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		reply := func(v any) { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(v) }
 		decode := func(v any) bool {
@@ -46,6 +63,8 @@ func Handler(s *Store, token, addr string, shutdown ...func()) http.Handler {
 			switch {
 			case err == nil:
 				w.WriteHeader(204)
+			case errors.Is(err, ErrNotFound):
+				http.Error(w, err.Error(), 404)
 			case errors.Is(err, ErrInvalid):
 				http.Error(w, err.Error(), 400)
 			case errors.Is(err, ErrConflict):
@@ -71,10 +90,6 @@ func Handler(s *Store, token, addr string, shutdown ...func()) http.Handler {
 		case "GET /health":
 			reply(map[string]string{"status": "ok"})
 		case "POST /control/status", "POST /control/stop":
-			if !auth {
-				http.Error(w, "forbidden", 403)
-				return
-			}
 			if r.URL.Path == "/control/stop" {
 				if len(shutdown) == 0 {
 					http.Error(w, "shutdown unavailable", 503)
@@ -115,20 +130,56 @@ func Handler(s *Store, token, addr string, shutdown ...func()) http.Handler {
 				mutation(s.DeletePersona(x.Persona))
 			}
 		case "POST /persona/list":
-			if !auth {
-				http.Error(w, "forbidden", 403)
-				return
-			}
 			v := s.View()
 			reply(struct {
 				Persona string            `json:"persona"`
 				Styles  map[string]string `json:"styles"`
 			}{v.Persona, v.Styles})
-		case "POST /hook":
-			if !auth {
-				http.Error(w, "forbidden", 403)
+		case "POST /prefs/list":
+			var x struct {
+				Persona string `json:"persona"`
+			}
+			if !decode(&x) {
+				http.Error(w, "invalid request", 400)
 				return
 			}
+			name, prefs, err := s.Preferences(x.Persona)
+			if err != nil {
+				mutation(err)
+				return
+			}
+			reply(map[string]any{"persona": name, "prefs": prefs})
+		case "POST /prefs/add":
+			var x struct {
+				Persona string `json:"persona"`
+				Source  string `json:"source"`
+				PreferenceInput
+			}
+			if !decode(&x) || (x.Source != "cli" && x.Source != "dashboard") {
+				http.Error(w, "invalid preference", 400)
+				return
+			}
+			p, err := s.AddPreference(x.Persona, x.PreferenceInput, x.Source)
+			if err != nil {
+				mutation(err)
+				return
+			}
+			reply(p)
+		case "POST /prefs/delete", "POST /prefs/approve":
+			var x struct {
+				Persona string `json:"persona"`
+				ID      string `json:"id"`
+			}
+			if !decode(&x) {
+				http.Error(w, "invalid request", 400)
+				return
+			}
+			if r.URL.Path == "/prefs/delete" {
+				mutation(s.DeletePreference(x.Persona, x.ID))
+			} else {
+				mutation(s.ApprovePreference(x.Persona, x.ID))
+			}
+		case "POST /hook":
 			var e Event
 			if !decode(&e) || !e.Valid() {
 				http.Error(w, "invalid event", 400)

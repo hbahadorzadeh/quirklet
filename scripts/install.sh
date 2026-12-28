@@ -75,7 +75,7 @@ case "$mode" in
 esac
 echo "Installed $new_version at $bin"
 echo "Start with: \"$bin\" serve"
-echo "Dashboard: http://127.0.0.1:${QUIRKLET_PORT:-8741}/"
+echo "Dashboard: run quirklet dashboard and open the printed URL (it carries a local access token)."
 . "$here/setup-path.sh"
 setup_quirklet_path "$prefix"
 . "$here/setup-completion.sh"
