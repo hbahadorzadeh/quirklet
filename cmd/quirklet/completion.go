@@ -61,7 +61,7 @@ func completions(home string, args []string) []string {
 		return names
 	}
 	if len(before) == 0 {
-		candidates = []string{"serve", "stop", "restart", "status", "dashboard", "install", "uninstall", "hooks", "persona", "preference", "completion", "version", "help", "--help", "--version"}
+		candidates = []string{"serve", "stop", "restart", "status", "dashboard", "install", "uninstall", "hooks", "persona", "preference", "remember", "prefs", "forget", "mcp-config", "completion", "version", "help", "--help", "--version"}
 	} else {
 		switch before[0] {
 		case "serve":
@@ -91,6 +91,18 @@ func completions(home string, args []string) []string {
 				candidates = append(candidates, personas()...)
 			} else if len(before) == 2 && (before[1] == "use" || before[1] == "rename" || before[1] == "delete") {
 				candidates = personas()
+			}
+		case "mcp-config":
+			if len(before) == 1 {
+				candidates = []string{"claude", "codex"}
+			}
+		case "prefs":
+			if len(before) == 1 {
+				candidates = []string{"list", "approve"}
+			}
+		case "remember":
+			if len(before) >= 2 {
+				candidates = []string{"--when", "--here", "--project", "--for"}
 			}
 		case "preference":
 			if len(before) == 1 {

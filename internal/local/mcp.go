@@ -26,8 +26,9 @@ func supportedMCPVersion(v string) bool {
 }
 
 // A small stateless, JSON-only Streamable HTTP endpoint. Authentication is
-// independent of the control API, and it exposes only these two hook tools.
-func (s *Store) mcp(w http.ResponseWriter, r *http.Request, addr string) {
+// independent of the control API. /mcp exposes only the two lifecycle hook
+// tools; /mcp/memory exposes only the preference tools an agent may call.
+func (s *Store) mcp(w http.ResponseWriter, r *http.Request, addr string, memory bool) {
 	home := filepath.Dir(s.path)
 	token, err := os.ReadFile(filepath.Join(home, "mcp-token"))
 	if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+addr {
@@ -93,11 +94,21 @@ func (s *Store) mcp(w http.ResponseWriter, r *http.Request, addr string) {
 		if !supportedMCPVersion(v) {
 			v = mcpVersion
 		}
-		record("connection", "connected")
-		response(map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "quirklet-hooks", "version": "0.9.4"}}, 0, "")
+		name := "quirklet-hooks"
+		if memory {
+			name = "quirklet-memory"
+		}
+		if !memory {
+			record("connection", "connected")
+		}
+		response(map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": name, "version": "0.10.0-dev"}}, 0, "")
 	case "ping":
 		response(map[string]any{}, 0, "")
 	case "tools/list":
+		if memory {
+			response(map[string]any{"tools": memoryTools()}, 0, "")
+			return
+		}
 		props := func(names ...string) map[string]any {
 			m := map[string]any{}
 			for _, n := range names {
@@ -109,10 +120,15 @@ func (s *Store) mcp(w http.ResponseWriter, r *http.Request, addr string) {
 			return map[string]any{"name": name, "description": desc, "inputSchema": map[string]any{"type": "object", "properties": p, "required": required, "additionalProperties": false}}
 		}
 		response(map[string]any{"tools": []any{
-			tool("session_start", "Quirklet lifecycle hook for session start.", props("session_id", "source"), []string{"session_id", "source"}),
-			tool("user_prompt_submit", "Quirklet lifecycle hook for submitted prompts; records derived local signals only.", props("session_id", "prompt"), []string{"session_id", "prompt"}),
+			tool("session_start", "Quirklet lifecycle hook for session start.", props("session_id", "source", "cwd"), []string{"session_id", "source"}),
+			tool("user_prompt_submit", "Quirklet lifecycle hook for submitted prompts; records derived local signals only.", props("session_id", "prompt", "cwd"), []string{"session_id", "prompt"}),
 		}}, 0, "")
 	case "tools/call":
+		if memory {
+			result, code, msg := s.callMemoryTool(req.Params)
+			response(result, code, msg)
+			return
+		}
 		record("invocation", "started")
 		var p struct {
 			Name      string          `json:"name"`
@@ -127,6 +143,7 @@ func (s *Store) mcp(w http.ResponseWriter, r *http.Request, addr string) {
 			Session *string `json:"session_id"`
 			Source  *string `json:"source"`
 			Prompt  *string `json:"prompt"`
+			Cwd     string  `json:"cwd"`
 		}
 		dec := json.NewDecoder(bytes.NewReader(p.Arguments))
 		dec.DisallowUnknownFields()
@@ -153,7 +170,7 @@ func (s *Store) mcp(w http.ResponseWriter, r *http.Request, addr string) {
 		if a.Prompt != nil {
 			prompt = *a.Prompt
 		}
-		ev := NormalizeHook("codex", event, source, *a.Session, prompt)
+		ev := NormalizeHook("codex", event, source, *a.Session, prompt, a.Cwd)
 		hint, err := s.Handle(ev)
 		if err != nil {
 			record(event, "service_error")

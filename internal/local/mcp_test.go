@@ -39,7 +39,7 @@ func TestMCP(t *testing.T) {
 	if w := req("POST", "/mcp", token, "http://evil.example", init); w.Code != 403 {
 		t.Fatal("foreign origin accepted", w.Code)
 	}
-	if w := req("POST", "/control/stop", token, "", "{}"); w.Code != 403 {
+	if w := req("POST", "/control/stop", token, "", "{}"); w.Code != 401 {
 		t.Fatal("MCP credential accepted by control", w.Code)
 	}
 	if w := req("GET", "/mcp", token, "", ""); w.Code != 405 {

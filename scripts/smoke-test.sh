@@ -20,8 +20,13 @@ bin="$QUIRKLET_BIN_DIR/quirklet"
 "$bin" status
 "$bin" hooks status both
 [ "$("$bin" persona list)" = "$(printf '* default\tnone')" ]
-url=$("$bin" dashboard)
+url="http://127.0.0.1:$QUIRKLET_PORT/"
+"$bin" dashboard | grep -Eq "^${url}#token=[0-9a-f]{64}$"
 curl -fsS "$url" | grep -q 'Quirklet Memory Lab'
+# Data endpoints require the local token, even with a same-origin header.
+[ "$(curl -s -o /dev/null -w '%{http_code}' "${url}state")" = 401 ]
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Origin: http://127.0.0.1:$QUIRKLET_PORT" -H 'Content-Type: application/json' -d '{"persona":"default"}' "${url}persona/delete")" = 401 ]
+authget() { curl -fsS -H "Authorization: Bearer $(cat "$QUIRKLET_HOME/token")" "$1"; }
 input='{"hook_event_name":"UserPromptSubmit","session_id":"smoke","prompt":"cache key for a garden"}'
 printf '%s' "$input" | "$bin" hook codex | grep -qx '{}'
 "$bin" preference default kebab-case
@@ -44,9 +49,22 @@ printf '%s' "$input" | "$bin" hook claude | grep -q 'kebab-case'
 "$bin" hooks status codex | grep -q 'UserPromptSubmit:.*delivered'
 printf '%s' '{"secret":"PRIVATE_SMOKE_SENTINEL"' | "$bin" hook codex | grep -qx '{}'
 "$bin" hooks status codex | grep -q 'unknown:.*invalid_payload'
-curl -fsS "${url}diagnostics" | grep -q 'invalid_payload'
+authget "${url}diagnostics" | grep -q 'invalid_payload'
 ! grep -r -q 'PRIVATE_SMOKE_SENTINEL\|garden' "$QUIRKLET_HOME/hook-diagnostics"
 "$bin" hooks status claude | grep -q "Last observed UserPromptSubmit: 20"
+# Scoped preferences: general at session start, triggered per prompt, project-limited.
+"$bin" remember "Prefer table-driven tests" --when test
+"$bin" remember "Use pnpm in this repo" --when install --project "$tmp/repo"
+"$bin" remember "Answer tersely"
+"$bin" prefs | grep -q 'Prefer table-driven tests'
+printf '%s' '{"hook_event_name":"SessionStart","source":"startup","session_id":"p"}' | "$bin" hook claude | grep -q 'Answer tersely'
+printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"p","prompt":"write unit tests PRIVATE_PREF"}' | "$bin" hook claude | grep -q 'table-driven'
+printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"p","prompt":"install deps","cwd":"/elsewhere"}' | "$bin" hook claude | grep -qx '{}'
+printf '%s' "{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"p\",\"prompt\":\"install deps\",\"cwd\":\"$tmp/repo/sub\"}" | "$bin" hook claude | grep -q 'pnpm'
+! grep -q 'PRIVATE_PREF\|elsewhere' "$QUIRKLET_HOME/state.json"
+for id in $("$bin" prefs | awk '/^  [0-9a-f]{8}  /{print $1}'); do "$bin" forget "$id"; done
+"$bin" prefs | grep -q '0 preference'
+"$bin" mcp-config claude 2>/dev/null | grep -q '/mcp/memory'
 # Opt-in MCP uses a separate credential and the same memory pipeline, then
 # restores CLI integration before the update regression test.
 "$bin" hooks mcp-config > "$tmp/mcp-config.toml"

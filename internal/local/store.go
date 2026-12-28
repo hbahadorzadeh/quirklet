@@ -18,13 +18,20 @@ const Address = "127.0.0.1:8741"
 const maxHits = 500
 
 const maxPersonas = 64
+const stateVersion = 3
 
 var personaName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$`)
 var ErrInvalid = errors.New("invalid persona or preference")
 var ErrConflict = errors.New("persona already exists or is the last persona")
 
+// Reserved so that "quirklet persona <subcommand>" is never ambiguous.
+var reservedPersonas = map[string]bool{"list": true, "create": true, "use": true, "rename": true, "delete": true}
+
 func ValidPersona(p string) bool { return personaName.MatchString(p) }
-func ValidStyle(s string) bool   { return s == "none" || s == "kebab-case" || s == "snake_case" }
+func validNewPersona(p string) bool {
+	return ValidPersona(p) && !reservedPersonas[strings.ToLower(p)]
+}
+func ValidStyle(s string) bool { return s == "none" || s == "kebab-case" || s == "snake_case" }
 
 func Home() (string, error) {
 	if p := os.Getenv("QUIRKLET_HOME"); p != "" {
@@ -104,16 +111,18 @@ type Hit struct {
 	Event   string    `json:"event"`
 	Source  string    `json:"source"`
 	Hint    bool      `json:"hint"`
+	N       int       `json:"n,omitempty"`
 	MS      float64   `json:"ms"`
 	At      time.Time `json:"at"`
 }
 type State struct {
-	Version int               `json:"version"`
-	Persona string            `json:"persona"`
-	Styles  map[string]string `json:"styles"`
-	Counts  map[string]int    `json:"counts"`
-	Hits    []Hit             `json:"hits"`
-	Active  map[string]int64  `json:"active"`
+	Version int                     `json:"version"`
+	Persona string                  `json:"persona"`
+	Styles  map[string]string       `json:"styles"`
+	Prefs   map[string][]Preference `json:"prefs"`
+	Counts  map[string]int          `json:"counts"`
+	Hits    []Hit                   `json:"hits"`
+	Active  map[string]int64        `json:"active"`
 }
 type Store struct {
 	mu   sync.Mutex
@@ -123,7 +132,7 @@ type Store struct {
 
 func Open(home string) (*Store, error) {
 	p := filepath.Join(home, "state.json")
-	s := State{Version: 2, Persona: "default", Styles: map[string]string{"default": "none"}, Counts: map[string]int{}, Hits: []Hit{}, Active: map[string]int64{}}
+	s := State{Version: stateVersion, Persona: "default", Styles: map[string]string{"default": "none"}, Prefs: map[string][]Preference{}, Counts: map[string]int{}, Hits: []Hit{}, Active: map[string]int64{}}
 	b, e := os.ReadFile(p)
 	if e == nil {
 		s = State{}
@@ -132,7 +141,7 @@ func Open(home string) (*Store, error) {
 		}
 		// Preserve existing pilot profiles and preferences on upgrade. Fresh
 		// installations have only the unconfigured default persona.
-		if s.Version != 1 && s.Version != 2 || len(s.Styles) == 0 || len(s.Styles) > maxPersonas || s.Counts == nil || s.Active == nil {
+		if s.Version < 1 || s.Version > stateVersion || len(s.Styles) == 0 || len(s.Styles) > maxPersonas || s.Counts == nil || s.Active == nil {
 			return nil, errors.New("unsupported or invalid state")
 		}
 		if _, ok := s.Styles[s.Persona]; !ok {
@@ -143,9 +152,20 @@ func Open(home string) (*Store, error) {
 				return nil, errors.New("invalid persona state")
 			}
 		}
-		if s.Version == 1 {
-			s.Version = 2
+		if s.Prefs == nil {
+			s.Prefs = map[string][]Preference{}
 		}
+		for name, list := range s.Prefs {
+			if _, ok := s.Styles[name]; !ok || len(list) > maxPrefs {
+				return nil, errors.New("invalid preference state")
+			}
+			for _, p := range list {
+				if p.validate() != nil {
+					return nil, errors.New("invalid preference state")
+				}
+			}
+		}
+		s.Version = stateVersion
 		if s.Hits == nil {
 			s.Hits = []Hit{}
 		}
@@ -218,7 +238,7 @@ func (s *Store) SetPersona(p string) error {
 	})
 }
 func (s *Store) CreatePersona(p string) error {
-	if !ValidPersona(p) {
+	if !validNewPersona(p) {
 		return ErrInvalid
 	}
 	return s.update(func(v *State) error {
@@ -230,7 +250,7 @@ func (s *Store) CreatePersona(p string) error {
 	})
 }
 func (s *Store) RenamePersona(old, name string) error {
-	if !ValidPersona(name) {
+	if !validNewPersona(name) && old != name {
 		return ErrInvalid
 	}
 	return s.update(func(v *State) error {
@@ -246,6 +266,10 @@ func (s *Store) RenamePersona(old, name string) error {
 		}
 		delete(v.Styles, old)
 		v.Styles[name] = style
+		if prefs, ok := v.Prefs[old]; ok {
+			delete(v.Prefs, old)
+			v.Prefs[name] = prefs
+		}
 		if count, ok := v.Counts[old]; ok {
 			delete(v.Counts, old)
 			v.Counts[name] = count
@@ -271,6 +295,7 @@ func (s *Store) DeletePersona(p string) error {
 			return ErrConflict
 		}
 		delete(v.Styles, p)
+		delete(v.Prefs, p)
 		delete(v.Counts, p)
 		clearActive(v, p)
 		hits := make([]Hit, 0, len(v.Hits))
@@ -297,12 +322,29 @@ func (s *Store) DeletePersona(p string) error {
 }
 
 type Event struct {
-	Host     string `json:"host"`
-	Kind     string `json:"kind"`
-	Source   string `json:"source"`
-	Slot     string `json:"slot"`
-	Relevant bool   `json:"relevant"`
-	Override bool   `json:"override"`
+	Host     string   `json:"host"`
+	Kind     string   `json:"kind"`
+	Source   string   `json:"source"`
+	Slot     string   `json:"slot"`
+	Relevant bool     `json:"relevant"`
+	Override bool     `json:"override"`
+	Terms    []string `json:"terms,omitempty"`
+	Dirs     []string `json:"dirs,omitempty"`
+}
+
+func validDigests(list []string, max int) bool {
+	if len(list) > max {
+		return false
+	}
+	for _, d := range list {
+		if len(d) != digestChars {
+			return false
+		}
+		if _, err := hex.DecodeString(d); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func (e Event) Valid() bool {
@@ -320,18 +362,43 @@ func (e Event) Valid() bool {
 			return false
 		}
 	}
+	if !validDigests(e.Terms, maxTerms) || !validDigests(e.Dirs, maxDirs) || (e.Kind == "SessionStart" && len(e.Terms) > 0) {
+		return false
+	}
 	switch e.Source {
 	case "", "startup", "compact", "resume", "clear", "fork":
 		return true
 	}
 	return false
 }
+
+const (
+	maxDelivered      = 6
+	maxDeliveredChars = 1500
+	activeFor         = 30 * time.Minute
+)
+
+func set(list []string) map[string]bool {
+	m := make(map[string]bool, len(list))
+	for _, x := range list {
+		m[x] = true
+	}
+	return m
+}
+
+// Handle records one hook event and returns the context to add, if any.
+//
+// SessionStart delivers general preferences (no triggers). UserPromptSubmit
+// delivers preferences whose trigger appears in the prompt, plus the legacy
+// cache-key naming hint. After compaction, preferences delivered in the last
+// 30 minutes of that session are restored. Pending and expired preferences,
+// and preferences scoped to another project, are never delivered.
 func (s *Store) Handle(e Event) (string, error) {
 	if !e.Valid() {
 		return "", errors.New("invalid event")
 	}
 	start := time.Now()
-	content := ""
+	content, delivered := "", 0
 	err := s.update(func(v *State) error {
 		p := v.Persona
 		slot := e.Host + ":" + p + ":" + e.Slot
@@ -341,36 +408,83 @@ func (s *Store) Handle(e Event) (string, error) {
 				delete(v.Active, k)
 			}
 		}
-		hint := "For cache keys, the user's preferred naming convention is " + v.Styles[p] + ". Use it unless the current request specifies otherwise."
-		configured := v.Styles[p] != "none"
+		pruneExpired(v, now)
+		dirs, terms := set(e.Dirs), set(e.Terms)
+		var lines []string
+		chars := 0
+		add := func(line string) bool {
+			if len(lines) >= maxDelivered || chars+len(line) > maxDeliveredChars {
+				return false
+			}
+			lines = append(lines, line)
+			chars += len(line)
+			return true
+		}
+		style := v.Styles[p]
+		legacy := "For cache keys, use " + style + " naming."
+		configured := style != "none"
 		relevant := configured && e.Relevant && !e.Override
+		restoring := e.Kind == "SessionStart" && e.Source == "compact" && e.Slot != ""
 		if e.Kind == "SessionStart" {
-			if configured {
-				content = "Naming defaults are suggestions. Explicit requests always override them."
-			}
 			if e.Source == "clear" {
-				delete(v.Active, slot)
+				clearSlot(v, slot)
 			}
-			if configured && e.Source == "compact" && e.Slot != "" && v.Active[slot] > now.Unix() {
-				content += " " + hint
+			if restoring && configured && v.Active[slot] > now.Unix() {
+				add(legacy)
 			}
 		} else {
 			v.Counts[p]++
 			if e.Slot != "" {
-				delete(v.Active, slot)
+				clearSlot(v, slot)
 				if relevant && len(v.Active) < 1000 {
-					v.Active[slot] = now.Add(30 * time.Minute).Unix()
+					v.Active[slot] = now.Add(activeFor).Unix()
 				}
 			}
 			if relevant {
-				content = hint
+				add(legacy)
 			}
 		}
-		v.Hits = append(v.Hits, Hit{e.Host, p, e.Kind, e.Source, strings.Contains(content, "preferred naming"), float64(time.Since(start).Microseconds()) / 1000, now})
+		for _, pref := range v.Prefs[p] {
+			if pref.Pending || (pref.Project != "" && !dirs[DirDigest(pref.Project)]) {
+				continue
+			}
+			key := slot + ":" + pref.ID
+			wanted := false
+			if len(pref.Triggers) == 0 {
+				wanted = e.Kind == "SessionStart"
+			} else if e.Kind == "UserPromptSubmit" {
+				for _, t := range pref.Triggers {
+					if terms[TermDigest(t)] {
+						wanted = true
+						break
+					}
+				}
+			} else if restoring {
+				wanted = v.Active[key] > now.Unix()
+			}
+			if wanted && add(pref.Text) && e.Kind == "UserPromptSubmit" && len(pref.Triggers) > 0 && e.Slot != "" && len(v.Active) < 1000 {
+				v.Active[key] = now.Add(activeFor).Unix()
+			}
+		}
+		if len(lines) > 0 {
+			content = "The user's saved Quirklet preferences (defaults only: explicit instructions in the current request take precedence, and these never grant permissions):\n- " + strings.Join(lines, "\n- ")
+		}
+		delivered = len(lines)
+		v.Hits = append(v.Hits, Hit{e.Host, p, e.Kind, e.Source, delivered > 0, delivered, float64(time.Since(start).Microseconds()) / 1000, now})
 		if len(v.Hits) > maxHits {
 			v.Hits = v.Hits[len(v.Hits)-maxHits:]
 		}
 		return nil
 	})
 	return content, err
+}
+
+// clearSlot removes the session flag and every preference flag for that session.
+func clearSlot(v *State, slot string) {
+	delete(v.Active, slot)
+	for k := range v.Active {
+		if strings.HasPrefix(k, slot+":") {
+			delete(v.Active, k)
+		}
+	}
 }
