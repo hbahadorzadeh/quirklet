@@ -254,9 +254,11 @@ removes its preferences and activity. An upgrade from v0.8 retains existing
 personas, preferences, and activity. Persona switching is global for new hook
 invocations and does not retract context already sent to an agent.
 
-An optional rule-based cache-key naming preference remains as an integration
-pilot; it is unset until explicitly chosen. The installed writer models are
-research artifacts, not running inference yet.
+An optional cache-key naming preference can be set explicitly. Without one,
+the installed writer model learns it from explicit naming requests and suggests
+a style once confident (see `quirklet writer`). The service verifies each
+model's SHA-256 against `models/manifest.json` at startup and runs without
+learned suggestions if verification fails.
 
 No cloud communication, telemetry, transcript access or raw prompt persistence.
 The hook reads the submitted prompt in memory and sends only a relevance flag,

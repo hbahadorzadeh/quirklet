@@ -7,9 +7,10 @@ preferences to supported agent hooks, and gives you control of the memory and
 active persona through a minimal local dashboard. No account or cloud service
 required.
 
-**Experimental v0.9 pilot:** one unconfigured default persona, user-managed personas, and one optional rule-based preference family.
-The selected neural writer checkpoints are packaged for the next experiment;
-they are not currently used to learn or update memory in the Go service.
+**Experimental pilot:** user-managed personas, explicit scoped preferences, and
+one learned preference family (cache-key naming) driven by the packaged neural
+writer. The writer is a small frozen network: it runs locally on structured
+feedback events and never sees prompt text.
 
 ## Quick start
 
@@ -102,6 +103,32 @@ Agents can propose preferences through the optional memory tools
 pending until you run `quirklet prefs approve ID` or approve them in the
 dashboard, so text in a file or web page cannot silently persist instructions
 into later sessions.
+
+## Learned memory (v0.11, in development)
+
+For cache-key naming, Quirklet keeps a personal memory matrix per persona,
+updated by the packaged neural writer (`writer-primary`; set
+`QUIRKLET_WRITER=writer-alternate` to compare). Feedback events are structured
+and contain no prompt text:
+
+- you ask for a style for a cache key ("cache key in camelCase"): positive
+  outcome for that style;
+- you override a style Quirklet suggested in the same session: negative outcome
+  for the suggestion;
+- `quirklet preference NAME STYLE`: lasting declaration;
+- a new session: end of task, temporary memory cleared.
+
+An explicit default always wins. Without one, a learned suggestion is sent,
+labelled tentative, only once the matrix is confident (about four consistent
+choices). The matrix is a replay of the retained event log, so it is rebuilt
+when the model changes.
+
+```sh
+quirklet writer            # scores, margin and what would be suggested
+quirklet writer shadow     # keep learning, never suggest
+quirklet writer off        # stop learning
+quirklet writer reset      # forget the matrix of the active persona
+```
 
 Remove integrations with `quirklet uninstall codex` or
 `quirklet uninstall claude`.

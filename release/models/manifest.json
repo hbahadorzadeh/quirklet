@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "status": "experimental; not used by runtime",
+  "status": "experimental; runtime: cache-key naming family",
   "files": [
     {
       "file": "writer-primary.json",
